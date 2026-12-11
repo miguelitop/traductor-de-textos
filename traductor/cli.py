@@ -29,8 +29,9 @@ except ImportError:
     print("❌ Falta instalar: pip install tqdm")
     sys.exit(1)
 
-from .config import (MODELO_DEFAULT, MODELO_VISION_DEFAULT, PAUSA_ENTRE_CHUNKS,
-                     FUENTE_DEFAULT, TAMANO_FUENTE_DEFAULT)
+from .config import (MODELO_DEFAULT, MODELO_VISION_DEFAULT, MODELO_WHISPER_DEFAULT,
+                     PAUSA_ENTRE_CHUNKS, FUENTE_DEFAULT, TAMANO_FUENTE_DEFAULT)
+from .audio_handler import FORMATOS_AUDIO, transcribir, agrupar_en_parrafos
 from .converter import convertir_a_docx, convertir_con_calibre
 from .utils import normalizar_path_entrada
 from .docx_handler import (extraer_unidades, mergear_parrafos, desagrupar_formatos,
@@ -47,7 +48,7 @@ from .idiomas import seleccionar_idioma, idioma_por_codigo, _IDIOMAS_POR_CODIGO
 from .translator import traducir_chunks, traducir_imagenes, resolver_cache_al_inicio
 from .utils import contar_palabras_efectivas
 
-FORMATOS_SOPORTADOS = {".docx", ".pdf", ".rtf", ".doc", ".odt", ".epub", ".html", ".htm"}
+FORMATOS_SOPORTADOS = {".docx", ".pdf", ".rtf", ".doc", ".odt", ".epub", ".html", ".htm"} | FORMATOS_AUDIO
 
 
 def _imprimir_duracion(inicio: datetime):
@@ -122,6 +123,7 @@ Uso:
     python traductor-de-textos.py <archivo> [opciones]
 
 Formatos soportados: DOCX, PDF, RTF, DOC, ODT, EPUB, HTML
+Audio/video (transcripción con Whisper): MP3, WAV, M4A, OGG, FLAC, MP4, ...
 
 Ejemplos:
     python traductor-de-textos.py libro.docx
@@ -136,12 +138,106 @@ Ejemplos:
     python traductor-de-textos.py libro.docx --traducir-imagenes
         → además traduce el texto dentro de las imágenes
 
+    python traductor-de-textos.py entrevista.m4a --solo-transcribir
+        → audio a texto en el mismo idioma que se habla
+
+    python traductor-de-textos.py entrevista.m4a --a-idioma es
+        → transcribe y traduce al español (idioma hablado autodetectado)
+
     python traductor-de-textos.py --actualizar-modelo
         → solo verifica/actualiza el modelo de Ollama
 
 Para ver todas las opciones:
     python traductor-de-textos.py --help
 """
+
+
+def procesar_audio(args, ruta_entrada: Path):
+    """Audio → texto con Whisper y, si corresponde, texto → otro idioma.
+
+    Siempre guarda la transcripción en el idioma original
+    (<entrada>_transcripcion.txt). Si hay idioma de destino distinto del
+    hablado, guarda además la traducción (<entrada>_<destino>.txt).
+    """
+    for arg_name, arg_val in [("--de-idioma", args.de_idioma), ("--a-idioma", args.a_idioma)]:
+        if arg_val and arg_val not in _IDIOMAS_POR_CODIGO:
+            print(f"❌ Código de idioma '{arg_val}' no reconocido para {arg_name}")
+            sys.exit(1)
+
+    # El idioma hablado no se pregunta: Whisper lo detecta si no se pasa.
+    idioma_origen = args.de_idioma
+    if args.solo_transcribir:
+        idioma_destino = None
+    else:
+        idioma_destino = args.a_idioma or seleccionar_idioma("Idioma de destino:", default="es")
+        if idioma_destino == idioma_origen:
+            idioma_destino = None  # mismo idioma = solo transcribir
+
+    ruta_transcripcion = ruta_entrada.with_name(ruta_entrada.stem + "_transcripcion.txt")
+    if idioma_destino is None and args.salida:
+        ruta_transcripcion = Path(args.salida)
+
+    ruta_traduccion = ruta_cache = None
+    if idioma_destino:
+        ruta_traduccion = Path(args.salida) if args.salida else ruta_entrada.with_name(
+            ruta_entrada.stem + f"_{idioma_destino}.txt")
+        ruta_cache = ruta_traduccion.with_suffix(ruta_traduccion.suffix + ".cache.json")
+        resolver_cache_al_inicio(ruta_cache)
+
+    inicio = datetime.now()
+    print(f"\n⏱️  Inicio: {inicio.strftime('%Y-%m-%d %H:%M:%S')}")
+    if idioma_destino:
+        # Antes de transcribir: que no falle Ollama después de esperar a Whisper.
+        verificar_modelo(args.modelo, actualizar=args.actualizar_modelo)
+
+    print(f"🎙️  Transcribiendo: {ruta_entrada.name}  (Whisper {args.modelo_whisper})")
+    print("   La primera vez descarga el modelo (~1.5 GB).")
+    try:
+        transcripcion = transcribir(ruta_entrada, idioma_origen, args.modelo_whisper)
+    except RuntimeError as e:
+        print(f"❌ {e}")
+        sys.exit(1)
+
+    parrafos = agrupar_en_parrafos(transcripcion.segmentos)
+    if not parrafos:
+        print("❌ Whisper no encontró habla en el audio.")
+        sys.exit(1)
+
+    hablado = transcripcion.idioma
+    etiqueta = idioma_por_codigo(hablado) if hablado in _IDIOMAS_POR_CODIGO else hablado
+    print(f"   Idioma hablado: {etiqueta}  —  "
+          f"{sum(contar_palabras_efectivas(p) for p in parrafos):,} palabras, {len(parrafos)} párrafos")
+
+    ruta_transcripcion.write_text("\n\n".join(parrafos) + "\n", encoding="utf-8")
+    print(f"\n✅ Transcripción guardada en: {ruta_transcripcion}")
+
+    if idioma_destino and idioma_destino == hablado:
+        print("   El audio ya está en el idioma de destino: no hace falta traducir.")
+        idioma_destino = None
+    if idioma_destino and hablado not in _IDIOMAS_POR_CODIGO:
+        print(f"⚠️  Idioma detectado '{hablado}' no está en la lista de traducción. "
+              f"Si la detección se equivocó, repetí con --de-idioma CÓDIGO.")
+        idioma_destino = None
+
+    if idioma_destino:
+        nombre_origen = _IDIOMAS_POR_CODIGO[hablado][0]
+        nombre_destino = _IDIOMAS_POR_CODIGO[idioma_destino][0]
+        print(f"\n🌐 {idioma_por_codigo(hablado)} → {idioma_por_codigo(idioma_destino)}")
+        traducciones, errores, sospechosos = traducir_chunks(
+            parrafos, args.modelo, PAUSA_ENTRE_CHUNKS,
+            hablado, idioma_destino, nombre_origen, nombre_destino,
+            ruta_cache=ruta_cache)
+        ruta_traduccion.write_text("\n\n".join(traducciones) + "\n", encoding="utf-8")
+        print(f"\n✅ Traducción guardada en: {ruta_traduccion}")
+        if errores:
+            print(f"   ⚠️  Párrafos con error (revisar manualmente): {errores}")
+        ruta_reporte = guardar_reporte_sospechosos(ruta_traduccion, sospechosos)
+        if ruta_reporte:
+            print(f"   👁️  {len(sospechosos)} párrafo(s) con posible anomalía → {ruta_reporte.name}")
+    if ruta_cache and ruta_cache.exists():
+        ruta_cache.unlink()
+
+    _imprimir_duracion(inicio)
 
 
 def main():
@@ -201,6 +297,15 @@ def main():
         help="También traducir el texto que aparece dentro de las imágenes. "
              "Agrega un caption debajo de cada imagen con texto."
     )
+    parser.add_argument(
+        "--solo-transcribir", action="store_true",
+        help="Audio: solo pasar a texto, en el mismo idioma que se habla (sin traducir)"
+    )
+    parser.add_argument(
+        "--modelo-whisper", default=MODELO_WHISPER_DEFAULT,
+        help=f"Audio: modelo Whisper para transcribir (default: {MODELO_WHISPER_DEFAULT}). "
+             f"Se descarga solo la primera vez."
+    )
     # Sin ningún argumento: mostrar uso y salir
     if len(sys.argv) == 1:
         print(USO)
@@ -238,6 +343,10 @@ def main():
     if (args.revisar or args.desde_revision) and ext != ".epub":
         print("❌ --revisar y --desde-revision solo funcionan con archivos EPUB.")
         sys.exit(1)
+
+    if ext in FORMATOS_AUDIO:
+        procesar_audio(args, ruta_entrada)
+        return
 
     # ── Rama --desde-revision (no necesita traducir) ──
     if args.desde_revision:

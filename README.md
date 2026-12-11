@@ -11,6 +11,7 @@ Traduce documentos entre idiomas usando [Ollama](https://ollama.com/) con el mod
 | RTF, DOC, ODT | via LibreOffice | DOCX |
 | EPUB | nativo | EPUB (preserva imágenes y estilos) |
 | HTML | nativo | DOCX (via LibreOffice) |
+| Audio/video (MP3, WAV, M4A, OGG, FLAC, MP4...) | Whisper (local) | TXT (transcripcion y, opcional, traduccion) |
 
 ## Requisitos
 
@@ -52,6 +53,12 @@ python traductor-de-textos.py libro.epub --de-idioma en --a-idioma es
 
 # Traducir una pagina web descargada a DOCX
 python traductor-de-textos.py pagina.html --de-idioma en --a-idioma es
+
+# Audio: solo transcribir (mismo idioma) -> entrevista_transcripcion.txt
+python traductor-de-textos.py entrevista.m4a --solo-transcribir
+
+# Audio: transcribir y traducir al espanol -> ademas entrevista_es.txt
+python traductor-de-textos.py entrevista.m4a --a-idioma es
 ```
 
 ## Opciones
@@ -69,6 +76,8 @@ python traductor-de-textos.py pagina.html --de-idioma en --a-idioma es
 | `--actualizar-modelo` | Verificar si hay una version mas nueva del modelo en Ollama |
 | `--revisar` | EPUB: exportar capitulos traducidos como HTML para revision manual |
 | `--desde-revision CARPETA` | EPUB: generar EPUB final desde HTMLs corregidos manualmente |
+| `--solo-transcribir` | Audio: pasar a texto en el mismo idioma que se habla, sin traducir |
+| `--modelo-whisper MODELO` | Audio: modelo Whisper (default: `large-v3-turbo`; mas livianos: `small`, `medium`) |
 | `--traducir-imagenes` | Tambien traducir el texto dentro de las imagenes: OCR con el modelo de vision, traduccion con el de traduccion. Agrega la traduccion como caption debajo de cada imagen con texto. |
 
 ## Ejemplos
